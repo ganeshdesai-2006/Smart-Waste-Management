@@ -1,0 +1,353 @@
+{% extends "base.html" %}
+
+{% block title %}Analytics | EcoRoute IoT Smart Waste Management{% endblock %}
+{% block topbar_subtitle %}SIMULATED DATA Analytics &amp; Collection Statistics{% endblock %}
+
+{% block content %}
+    <!-- Page Header -->
+    <div class="page-header">
+        <div>
+            <h1 class="page-heading">Waste Management Analytics</h1>
+            <p class="page-subheading">
+                SIMULATED DATA trends, ML fill-level predictions, collection priority and activity statistics from SQLite.
+            </p>
+        </div>
+        <div class="header-actions">
+            <form action="{{ url_for('update_readings') }}" method="POST" id="updateReadingsForm" data-ajax="true">
+                <input type="hidden" name="next" value="/analytics">
+                <button type="submit" class="btn-eco">
+                    <i class="bi bi-arrow-repeat"></i>
+                    <span class="btn-label">Update Sensor Readings</span>
+                </button>
+            </form>
+            <button type="button" class="btn-soft py-2 px-3" id="analyticsRefreshBtn">
+                <i class="bi bi-arrow-clockwise"></i>
+                <span>Refresh Analytics</span>
+            </button>
+            <a href="{{ url_for('home') }}" class="btn-charcoal">
+                <i class="bi bi-speedometer2"></i>
+                <span>Dashboard</span>
+            </a>
+        </div>
+    </div>
+
+    <!-- Simulated Data Notice -->
+    <div class="eco-banner sim">
+        <i class="bi bi-broadcast-pin"></i>
+        <div>
+            <strong>SIMULATED DATA &mdash; Analytics &amp; Forecasts:</strong>
+            All readings, history trends, ML forecasts (+1h / +6h), priority labels and collection events are generated from a simulated process in labelled SQLite history (<code>bin_history</code>) and auto-refresh every <strong>15 seconds</strong>.
+            Forecasts are <strong>not validated real-world measurements</strong>; no physical sensors are connected.
+        </div>
+    </div>
+
+    <div class="eco-banner sim">
+        <i class="bi bi-cpu"></i>
+        <div>
+            <strong>Model Status (SIMULATED DATA):</strong>
+            {{ summary.model_status }}
+            {% if summary.validation_mae_1h is not none %}
+                &bull; held-out simulated MAE: {{ summary.validation_mae_1h }}% at +1h, {{ summary.validation_mae_6h }}% at +6h
+            {% endif %}
+            &bull; {{ summary.history_rows }} simulated history rows available
+            {% if summary.model_error %}&bull; {{ summary.model_error }}{% endif %}
+        </div>
+    </div>
+
+    <div id="analyticsError" class="eco-banner danger d-none mb-3" role="alert">
+        <i class="bi bi-exclamation-triangle-fill"></i>
+        <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 w-100">
+            <span id="analyticsErrorText">Analytics data could not be loaded.</span>
+            <button type="button" class="btn-soft py-1 px-3" id="analyticsRetryBtn">
+                <i class="bi bi-arrow-repeat"></i><span>Retry</span>
+            </button>
+        </div>
+    </div>
+
+    <!-- Summary Statistic Cards -->
+    <div class="row g-3 g-lg-4 mb-4" id="analyticsSummaryCards">
+        <div class="col-12 col-sm-6 col-xl-2_4">
+            <div class="stat-card h-100" style="--stat-accent: #16a34a;">
+                <div class="stat-top">
+                    <p class="stat-label">Total Bins</p>
+                    <span class="stat-icon green"><i class="bi bi-trash3"></i></span>
+                </div>
+                <div class="stat-value" id="analyticsTotalBins">{{ summary.total_bins }}</div>
+                <div class="stat-footer green"><i class="bi bi-database"></i><span>SIMULATED DATA</span></div>
+            </div>
+        </div>
+
+        <div class="col-12 col-sm-6 col-xl-2_4">
+            <div class="stat-card h-100" style="--stat-accent: #111c18;">
+                <div class="stat-top">
+                    <p class="stat-label">Average Fill Level</p>
+                    <span class="stat-icon charcoal"><i class="bi bi-speedometer2"></i></span>
+                </div>
+                <div class="stat-value" id="analyticsAvgFill">{{ summary.average_fill }}%</div>
+                <div class="stat-footer muted"><i class="bi bi-broadcast"></i><span>Current (SIMULATED)</span></div>
+            </div>
+        </div>
+
+        <div class="col-12 col-sm-6 col-xl-2_4">
+            <div class="stat-card h-100" style="--stat-accent: #dc2626;">
+                <div class="stat-top">
+                    <p class="stat-label">Critical Bins</p>
+                    <span class="stat-icon danger"><i class="bi bi-exclamation-triangle"></i></span>
+                </div>
+                <div class="stat-value" id="analyticsCriticalBins">{{ summary.critical_bins }}</div>
+                <div class="stat-footer danger"><i class="bi bi-truck"></i><span>Current fill &ge; {{ threshold }}%</span></div>
+            </div>
+        </div>
+
+        <div class="col-12 col-sm-6 col-xl-2_4">
+            <div class="stat-card h-100" style="--stat-accent: #d97706;">
+                <div class="stat-top">
+                    <p class="stat-label">High-Priority Bins</p>
+                    <span class="stat-icon amber"><i class="bi bi-flag-fill"></i></span>
+                </div>
+                <div class="stat-value" id="analyticsHighPriorityBins">{{ summary.high_priority_bins }}</div>
+                <div class="stat-footer amber"><i class="bi bi-cpu"></i><span>ML Priority (SIMULATED)</span></div>
+            </div>
+        </div>
+
+        <div class="col-12 col-sm-6 col-xl-2_4">
+            <div class="stat-card h-100" style="--stat-accent: #0f766e;">
+                <div class="stat-top">
+                    <p class="stat-label">Total Collections</p>
+                    <span class="stat-icon green"><i class="bi bi-check2-circle"></i></span>
+                </div>
+                <div class="stat-value" id="analyticsTotalCollections">{{ summary.total_collections }}</div>
+                <div class="stat-footer muted"><i class="bi bi-calendar2-week"></i><span id="analyticsCollectionsFooter">SIMULATED resets in window</span></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Date / Bin Filters -->
+    <div class="eco-card mb-4">
+        <div class="eco-card-header">
+            <div>
+                <h3 class="eco-card-title">
+                    <i class="bi bi-funnel text-success"></i>
+                    Historical Date &amp; Bin Filters
+                </h3>
+                <p class="eco-card-subtitle" id="analyticsWindowNote">
+                    {{ filters.label }} &bull; {{ summary.history_rows }} SIMULATED SQLite readings available
+                    {% if filters.available_start %} ({{ filters.available_start[:10] }} to {{ filters.available_end[:10] }}){% endif %}
+                </p>
+            </div>
+        </div>
+        <div class="filter-toolbar mb-0">
+            <select id="analyticsDaysFilter" class="filter-select" aria-label="Filter history by recent days">
+                <option value="1" {% if filters.days == '1' and not filters.date %}selected{% endif %}>Last 24 Hours</option>
+                <option value="3" {% if filters.days == '3' and not filters.date %}selected{% endif %}>Last 3 Days</option>
+                <option value="7" {% if filters.days == '7' and not filters.date %}selected{% endif %}>Last 7 Days</option>
+                <option value="all" {% if filters.days == 'all' and not filters.date %}selected{% endif %}>All Available History</option>
+            </select>
+
+            <div class="search-box">
+                <i class="bi bi-calendar3"></i>
+                <input type="date" id="analyticsDateFilter" aria-label="Filter history by exact date"
+                       value="{{ filters.date }}"
+                       {% if filters.available_start %}min="{{ filters.available_start[:10] }}" max="{{ filters.available_end[:10] }}"{% endif %}>
+            </div>
+
+            <select id="analyticsBinFilter" class="filter-select" aria-label="Filter trends by bin">
+                <option value="all">All Bins (Average)</option>
+                {% for bin in current_bins %}
+                    <option value="{{ bin.bin_name }}" {% if filters.bin_id == bin.bin_name %}selected{% endif %}>{{ bin.bin_name }} &mdash; {{ bin.location }}</option>
+                {% endfor %}
+            </select>
+
+            <button type="button" class="btn-eco py-2" id="analyticsApplyFilters">
+                <i class="bi bi-funnel"></i><span>Apply Filters</span>
+            </button>
+            <button type="button" class="btn-soft py-2" id="analyticsResetFilters">
+                <i class="bi bi-x-circle"></i><span>Reset</span>
+            </button>
+        </div>
+    </div>
+
+    <!-- Analytics Charts Grid -->
+    <div id="analyticsCharts" class="row g-3 g-lg-4">
+        <!-- 1. Current Fill Level of All 10 Bins -->
+        <div class="col-12 col-xl-6">
+            <div class="eco-card h-100">
+                <div class="eco-card-header">
+                    <div>
+                        <h3 class="eco-card-title">
+                            <i class="bi bi-bar-chart-fill text-success"></i>
+                            Current Fill Level (All 10 Bins)
+                        </h3>
+                        <p class="eco-card-subtitle">SIMULATED DATA &mdash; current SQLite fill percentages per bin</p>
+                    </div>
+                    <span class="badge rounded-pill text-bg-light border">Threshold: {{ threshold }}%</span>
+                </div>
+                <div class="eco-card-body">
+                    <div class="chart-wrap"><canvas id="analyticsCurrentFillChart" aria-label="Current fill level of all 10 bins"></canvas></div>
+                    <div class="chart-empty d-none">No current bin readings available.</div>
+                    <div class="chart-fallback">
+                        <i class="bi bi-wifi-off fs-3 d-block mb-2"></i>
+                        Chart.js could not load offline. Current readings are available on the <a href="{{ url_for('home') }}">Dashboard</a>.
+                    </div>
+                    <div class="chart-legend-strip">
+                        <span><span class="legend-dot" style="background:#16a34a;"></span>Normal (&lt; 50%)</span>
+                        <span><span class="legend-dot" style="background:#d97706;"></span>Warning (50&ndash;79%)</span>
+                        <span><span class="legend-dot" style="background:#dc2626;"></span>Critical (&ge; {{ threshold }}%)</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 2. Historical Fill-Level Trends -->
+        <div class="col-12 col-xl-6">
+            <div class="eco-card h-100">
+                <div class="eco-card-header">
+                    <div>
+                        <h3 class="eco-card-title">
+                            <i class="bi bi-graph-up text-success"></i>
+                            Historical Fill-Level Trends
+                        </h3>
+                        <p class="eco-card-subtitle" id="analyticsFillTrendSubtitle">SIMULATED DATA &mdash; average historical fill level from <code>bin_history</code></p>
+                    </div>
+                    <span class="badge rounded-pill text-bg-light border" id="analyticsTrendGranularity">SIMULATED</span>
+                </div>
+                <div class="eco-card-body">
+                    <div class="chart-wrap"><canvas id="analyticsFillTrendChart" aria-label="Historical fill-level trend chart"></canvas></div>
+                    <div class="chart-empty d-none">No historical readings match the selected date filter.</div>
+                    <div class="chart-fallback">
+                        <i class="bi bi-wifi-off fs-3 d-block mb-2"></i>
+                        Chart.js could not load offline. Historical data is available at <code>/api/analytics/history</code>.
+                    </div>
+                    <div class="chart-legend-strip">
+                        <span><span class="legend-dot" style="background:#0f766e;"></span>SIMULATED Average Fill (%)</span>
+                        <span><span class="legend-dot" style="background:transparent; border-top:2px dashed #dc2626; height:0; border-radius:0;"></span>Collection Threshold ({{ threshold }}%)</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 3. Odor-Level Trends -->
+        <div class="col-12 col-xl-6">
+            <div class="eco-card h-100">
+                <div class="eco-card-header">
+                    <div>
+                        <h3 class="eco-card-title">
+                            <i class="bi bi-wind text-success"></i>
+                            Odor-Level Trends
+                        </h3>
+                        <p class="eco-card-subtitle" id="analyticsOdorTrendSubtitle">SIMULATED DATA &mdash; average historical odor level from <code>bin_history</code></p>
+                    </div>
+                    <span class="badge rounded-pill text-bg-light border">Alert: &ge; {{ odor_threshold }}</span>
+                </div>
+                <div class="eco-card-body">
+                    <div class="chart-wrap"><canvas id="analyticsOdorTrendChart" aria-label="Historical odor-level trend chart"></canvas></div>
+                    <div class="chart-empty d-none">No historical readings match the selected date filter.</div>
+                    <div class="chart-fallback">
+                        <i class="bi bi-wifi-off fs-3 d-block mb-2"></i>
+                        Chart.js could not load offline. Historical data is available at <code>/api/analytics/history</code>.
+                    </div>
+                    <div class="chart-legend-strip">
+                        <span><span class="legend-dot" style="background:#ea580c;"></span>SIMULATED Average Odor Index</span>
+                        <span><span class="legend-dot" style="background:transparent; border-top:2px dashed #dc2626; height:0; border-radius:0;"></span>Odor Alert (&ge; {{ odor_threshold }})</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 4. Predicted Fill Levels (+1h / +6h) -->
+        <div class="col-12 col-xl-6">
+            <div class="eco-card h-100">
+                <div class="eco-card-header">
+                    <div>
+                        <h3 class="eco-card-title">
+                            <i class="bi bi-graph-up-arrow text-success"></i>
+                            Predicted Fill Levels (Next 1h &amp; 6h)
+                        </h3>
+                        <p class="eco-card-subtitle">SIMULATED PREDICTIONS &mdash; scikit-learn forecasts, not validated real-world accuracy</p>
+                    </div>
+                    <span class="badge rounded-pill text-bg-light border">ML (SIM)</span>
+                </div>
+                <div class="eco-card-body">
+                    <div class="chart-wrap"><canvas id="analyticsPredictionChart" aria-label="Predicted fill levels for next 1 hour and 6 hours"></canvas></div>
+                    <div class="chart-empty d-none">No simulated predictions available.</div>
+                    <div class="chart-fallback">
+                        <i class="bi bi-wifi-off fs-3 d-block mb-2"></i>
+                        Chart.js could not load offline. Predictions are available at <code>/api/predictions</code>.
+                    </div>
+                    <div class="chart-legend-strip">
+                        <span><span class="legend-dot" style="background:#0f766e;"></span>Current Fill (SIM)</span>
+                        <span><span class="legend-dot" style="background:#f59e0b;"></span>Predicted +1h (SIM)</span>
+                        <span><span class="legend-dot" style="background:#7c3aed;"></span>Predicted +6h (SIM)</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 5. Collection Priority Distribution -->
+        <div class="col-12 col-xl-6">
+            <div class="eco-card h-100">
+                <div class="eco-card-header">
+                    <div>
+                        <h3 class="eco-card-title">
+                            <i class="bi bi-pie-chart-fill text-success"></i>
+                            Collection Priority Distribution
+                        </h3>
+                        <p class="eco-card-subtitle">SIMULATED High / Medium / Low collection priority from current and predicted fill</p>
+                    </div>
+                    <span class="badge rounded-pill text-bg-light border">ML Priority (SIM)</span>
+                </div>
+                <div class="eco-card-body">
+                    <div class="chart-wrap"><canvas id="analyticsPriorityChart" aria-label="Collection priority distribution doughnut chart"></canvas></div>
+                    <div class="chart-empty d-none">No priority data available.</div>
+                    <div class="chart-fallback">
+                        <i class="bi bi-wifi-off fs-3 d-block mb-2"></i>
+                        Chart.js could not load offline. Priority data is available at <code>/api/predictions</code>.
+                    </div>
+                    <div class="chart-legend-strip" id="analyticsPriorityLegend">
+                        <span class="priority-chip high"><span class="legend-dot" style="background:#dc2626;"></span>High: <strong id="analyticsHighCount">{{ summary.priority_counts.High }}</strong></span>
+                        <span class="priority-chip medium"><span class="legend-dot" style="background:#d97706;"></span>Medium: <strong id="analyticsMediumCount">{{ summary.priority_counts.Medium }}</strong></span>
+                        <span class="priority-chip low"><span class="legend-dot" style="background:#16a34a;"></span>Low: <strong id="analyticsLowCount">{{ summary.priority_counts.Low }}</strong></span>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 6. Collection Activity Statistics -->
+        <div class="col-12 col-xl-6">
+            <div class="eco-card h-100">
+                <div class="eco-card-header">
+                    <div>
+                        <h3 class="eco-card-title">
+                            <i class="bi bi-truck text-success"></i>
+                            Collection Activity Statistics
+                        </h3>
+                        <p class="eco-card-subtitle" id="analyticsActivitySubtitle">SIMULATED collection resets and odor alerts per day (inferred from <code>bin_history</code>)</p>
+                    </div>
+                    <span class="badge rounded-pill text-bg-light border" id="analyticsActivityBadge">{{ summary.total_collections }} Collections (SIM)</span>
+                </div>
+                <div class="eco-card-body">
+                    <div class="chart-wrap"><canvas id="analyticsActivityChart" aria-label="Collection activity statistics bar chart"></canvas></div>
+                    <div class="chart-empty d-none">No simulated collection activity in the selected window.</div>
+                    <div class="chart-fallback">
+                        <i class="bi bi-wifi-off fs-3 d-block mb-2"></i>
+                        Chart.js could not load offline. Activity data is available at <code>/api/analytics/history</code>.
+                    </div>
+                    <div class="chart-legend-strip">
+                        <span><span class="legend-dot" style="background:#16a34a;"></span>SIMULATED Collection Resets (per day)</span>
+                        <span><span class="legend-dot" style="background:#ea580c;"></span>Odor Alert Readings (per day)</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <p class="text-muted small mt-3 mb-0">
+        <i class="bi bi-info-circle"></i>
+        {{ analytics.disclaimer }} Historical date filters are limited to the available SQLite simulated history window.
+    </p>
+{% endblock %}
+
+{% block scripts_extra %}
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+    <script src="{{ url_for('static', filename='js/analytics.js') }}"></script>
+{% endblock %}

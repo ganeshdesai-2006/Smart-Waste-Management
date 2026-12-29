@@ -1,0 +1,138 @@
+{% extends "base.html" %}
+
+{% block title %}Settings | EcoRoute IoT Smart Waste Management{% endblock %}
+{% block topbar_subtitle %}System Configuration &amp; Simulated Parameters{% endblock %}
+
+{% block content %}
+    <div class="page-header">
+        <div>
+            <h1 class="page-heading">System Settings &amp; Parameters</h1>
+            <p class="page-subheading">Read-only overview of active thresholds, Genetic Algorithm configuration, and simulated coordinates.</p>
+        </div>
+        <div class="header-actions">
+            <a href="{{ url_for('home') }}" class="btn-soft">
+                <i class="bi bi-arrow-left"></i>
+                <span>Back to Dashboard</span>
+            </a>
+        </div>
+    </div>
+
+    <div class="eco-banner sim">
+        <i class="bi bi-info-circle-fill"></i>
+        <div>
+            <strong>SIMULATED DATA &amp; Map Status:</strong>
+            Readings are <strong>SIMULATED DATA</strong> (generated every 15 seconds; no physical sensors).
+            ML fill predictions (+1h/+6h) are trained on labelled <strong>SIMULATED DATA</strong> history in SQLite (<code>bin_history</code>) and are <strong>not validated real-world measurements</strong>.
+            Model status: <code>{{ prediction_meta.model_status }}</code> ({{ prediction_meta.history_rows }} history rows{% if prediction_meta.validation_mae_1h is not none %}, simulated held-out MAE {{ prediction_meta.validation_mae_1h }}% at 1h / {{ prediction_meta.validation_mae_6h }}% at 6h{% endif %}).
+            The map uses <strong>real OpenStreetMap tiles</strong> (Leaflet.js) centered on Presidency University, Rajanukunte.
+            Bin/depot GPS coordinates are <strong>provisional simulated placements inside campus</strong> (not field-survey verified) and are kept fixed.
+            To calibrate, replace <code>latitude/longitude</code> in <code>database.py</code> (<code>BIN_MARKERS</code>/<code>DEPOT_MARKER</code>) with verified values, then restart.
+        </div>
+    </div>
+
+    <div class="row g-3 g-lg-4 mb-4">
+        <div class="col-12 col-lg-6">
+            <div class="eco-card h-100">
+                <div class="eco-card-header">
+                    <h3 class="eco-card-title">
+                        <i class="bi bi-sliders text-success"></i>
+                        Active Thresholds
+                    </h3>
+                </div>
+                <div class="eco-card-body">
+                    <div class="d-flex justify-content-between align-items-center py-3 border-bottom">
+                        <div>
+                            <div class="fw-semibold">Collection Trigger Threshold</div>
+                            <div class="small text-muted">Minimum fill percentage for route optimization</div>
+                        </div>
+                        <span class="status-badge critical">&ge; {{ threshold }}%</span>
+                    </div>
+                    <div class="d-flex justify-content-between align-items-center py-3 border-bottom">
+                        <div>
+                            <div class="fw-semibold">Odor Alert Threshold</div>
+                            <div class="small text-muted">Air quality warning limit for dashboard notifications</div>
+                        </div>
+                        <span class="status-badge odor-high">&ge; {{ odor_threshold }}</span>
+                    </div>
+                    <div class="d-flex justify-content-between align-items-center pt-3">
+                        <div>
+                            <div class="fw-semibold">Registered Bins (SQLite)</div>
+                            <div class="small text-muted">Active rows inside waste_management.db</div>
+                        </div>
+                        <span class="status-badge normal">{{ total_bins }} Bins</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-12 col-lg-6">
+            <div class="eco-card h-100">
+                <div class="eco-card-header">
+                    <h3 class="eco-card-title">
+                        <i class="bi bi-cpu text-success"></i>
+                        Route Optimizer Configuration
+                    </h3>
+                </div>
+                <div class="eco-card-body">
+                    <div class="d-flex justify-content-between align-items-center py-3 border-bottom">
+                        <span class="fw-semibold">Algorithm</span>
+                        <span class="badge text-bg-dark">Genetic Algorithm (GA)</span>
+                    </div>
+                    <div class="d-flex justify-content-between align-items-center py-3 border-bottom">
+                        <span class="fw-semibold">Population Size</span>
+                        <span class="text-muted fw-semibold">50 routes</span>
+                    </div>
+                    <div class="d-flex justify-content-between align-items-center py-3 border-bottom">
+                        <span class="fw-semibold">Generations</span>
+                        <span class="text-muted fw-semibold">100 iterations</span>
+                    </div>
+                    <div class="d-flex justify-content-between align-items-center pt-3">
+                        <span class="fw-semibold">Starting Depot (Fixed)</span>
+                        <span class="text-muted fw-semibold">{{ depot_name }} {{ depot }}</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="eco-card overflow-hidden">
+        <div class="eco-card-header">
+            <div>
+                <h3 class="eco-card-title">
+                    <i class="bi bi-geo-alt-fill text-success"></i>
+                    Campus Bin Coordinates (Provisional)
+                </h3>
+                <p class="eco-card-subtitle">Fixed lat/lng coordinates used by the real map (provisional until field-verified)</p>
+            </div>
+        </div>
+        <div class="table-responsive">
+            <table class="table eco-table">
+                <thead>
+                    <tr>
+                        <th>Bin</th>
+                        <th>Coordinates (lat, lng)</th>
+                        <th>Current Fill Level</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for bin_name, coords in simulated_locations.items() %}
+                        {% set current_fill = bin_fill_map.get(bin_name) %}
+                        <tr>
+                            <td class="fw-bold">{{ bin_name }}</td>
+                            <td><code>{{ coords[0] }}, {{ coords[1] }}</code> <span class="text-muted small">(provisional)</span></td>
+                            <td>
+                                {% if current_fill is not none %}
+                                    <span class="status-badge {% if current_fill >= threshold %}critical{% elif current_fill >= 50 %}warning{% else %}normal{% endif %}">
+                                        {{ current_fill }}%
+                                    </span>
+                                {% else %}
+                                    <span class="text-muted small">Not in DB</span>
+                                {% endif %}
+                            </td>
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+{% endblock %}

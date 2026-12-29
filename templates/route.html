@@ -1,0 +1,366 @@
+{% extends "base.html" %}
+
+{% block title %}Route Optimization | EcoRoute IoT Smart Waste Management{% endblock %}
+{% block topbar_subtitle %}Genetic Algorithm Collection Route Planner{% endblock %}
+
+{% block content %}
+    <!-- Page Header -->
+    <div class="page-header">
+        <div>
+            <h1 class="page-heading">Optimized Collection Route</h1>
+            <p class="page-subheading">
+                Intelligent priority selection (current fill, +1h/+6h simulated forecasts, expected &ge; {{ threshold }}%) with Genetic Algorithm visiting order starting and ending at {{ depot_name }}.
+            </p>
+        </div>
+        <div class="header-actions">
+            <a href="{{ url_for('optimize_collection_route') }}" class="btn-eco">
+                <i class="bi bi-arrow-clockwise"></i>
+                <span>Recalculate Route</span>
+            </a>
+            <a href="{{ url_for('home') }}" class="btn-soft">
+                <i class="bi bi-arrow-left"></i>
+                <span>Back to Dashboard</span>
+            </a>
+        </div>
+    </div>
+
+    <!-- Simulated Coordinates Notice -->
+        <div class="eco-banner sim">
+        <i class="bi bi-info-circle-fill"></i>
+        <div>
+            <strong>Intelligent GA Route Planner (SIMULATED DATA &bull; OpenStreetMap coordinates):</strong>
+            Bins are selected from <strong>SIMULATED DATA</strong> current fill and ML-predicted fill (+1h / +6h) whenever they currently reach or are expected to reach <strong>&ge; {{ threshold }}%</strong>, or have High simulated priority. Readings auto-refresh every 15 seconds in SQLite.
+            <strong>{{ distance_note }}</strong> Bin/depot coordinates are provisional simulated placements that remain fixed during sensor updates.
+        </div>
+    </div>
+
+    {% if unmapped_bins %}
+        <div class="eco-banner danger">
+            <i class="bi bi-exclamation-octagon-fill"></i>
+            <div>
+                <strong>Missing Coordinates:</strong>
+                The following bins require collection (&ge; {{ threshold }}%) but do not have coordinates configured:
+                {{ unmapped_bins | join(", ") }}.
+            </div>
+        </div>
+    {% endif %}
+
+    <!-- Route Summary Cards -->
+    <div class="row g-3 g-lg-4 mb-4">
+        <div class="col-12 col-sm-6 col-xl-3">
+            <div class="stat-card" style="--stat-accent: #16a34a;">
+                <div class="stat-top">
+                    <p class="stat-label">Bins Requiring Collection</p>
+                    <span class="stat-icon green"><i class="bi bi-trash3-fill"></i></span>
+                </div>
+                <div class="stat-value">{{ total_bins }}</div>
+                <div class="stat-footer green">
+                    <i class="bi bi-funnel"></i>
+                    <span>Current or Predicted &ge; {{ threshold }}%</span>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-12 col-sm-6 col-xl-3">
+            <div class="stat-card" style="--stat-accent: #111c18;">
+                <div class="stat-top">
+                    <p class="stat-label">Starting Depot (Fixed)</p>
+                    <span class="stat-icon charcoal"><i class="bi bi-building"></i></span>
+                </div>
+                <div class="stat-value" style="font-size: 1.35rem;">{{ depot_name }}</div>
+                <div class="stat-footer muted">
+                    <i class="bi bi-geo-alt"></i>
+                    <span>GPS: {{ depot[0] }}, {{ depot[1] }} (provisional)</span>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-12 col-sm-6 col-xl-3">
+            <div class="stat-card" style="--stat-accent: #15803d;">
+                <div class="stat-top">
+                    <p class="stat-label">Estimated Distance (Straight-Line)</p>
+                    <span class="stat-icon green"><i class="bi bi-signpost-split"></i></span>
+                </div>
+                <div class="stat-value">{{ distance }}</div>
+                <div class="stat-footer muted">
+                    <i class="bi bi-rulers"></i>
+                    <span>meters (straight-line, not road)</span>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-12 col-sm-6 col-xl-3">
+            <div class="stat-card" style="--stat-accent: #d97706;">
+                <div class="stat-top">
+                    <p class="stat-label">Return Leg (Straight-Line)</p>
+                    <span class="stat-icon amber"><i class="bi bi-arrow-return-left"></i></span>
+                </div>
+                <div class="stat-value">{{ return_distance }}</div>
+                <div class="stat-footer muted">
+                    <i class="bi bi-flag"></i>
+                    <span>meters back to depot</span>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Original vs Optimized Comparison (SIMULATED DISTANCES) -->
+    <div class="eco-card mb-4" id="routeComparisonCard">
+        <div class="eco-card-header">
+            <div>
+                <h3 class="eco-card-title">
+                    <i class="bi bi-arrow-left-right text-success"></i>
+                    Original Priority Order vs. Genetic Algorithm Route
+                </h3>
+                <p class="eco-card-subtitle">{{ distance_note }} Both distances include the depot start and return legs.</p>
+            </div>
+            <span class="badge rounded-pill {{ 'text-bg-success' if savings_m > 0 else 'text-bg-secondary' }}">
+                {% if savings_m > 0 %}
+                    GA saves {{ savings_m }} m ({{ savings_pct }}%)
+                {% elif total_bins <= 1 %}
+                    {{ total_bins }} stop{{ '' if total_bins == 1 else 's' }} &mdash; no reordering needed
+                {% else %}
+                    Optimized matches baseline
+                {% endif %}
+            </span>
+        </div>
+        <div class="eco-card-body">
+            <div class="row g-3">
+                <div class="col-12 col-lg-6">
+                    <div class="route-comparison-box baseline h-100">
+                        <div class="d-flex justify-content-between align-items-center mb-2">
+                            <strong class="small"><i class="bi bi-list-ul"></i> Original Priority Order (Unoptimized)</strong>
+                            <span class="fw-bold">{{ original_distance }} m <small class="text-muted fw-normal">(SIM)</small></span>
+                        </div>
+                        <div class="route-chain-box mb-0">
+                            <span class="route-chip depot"><i class="bi bi-building"></i>{{ depot_name }}</span>
+                            {% for bin_name in original_order %}
+                                <i class="bi bi-arrow-right route-arrow"></i>
+                                <span class="route-chip">{{ bin_name }}</span>
+                            {% endfor %}
+                            <i class="bi bi-arrow-right route-arrow"></i>
+                            <span class="route-chip depot"><i class="bi bi-flag-fill"></i>{{ depot_name }}</span>
+                            {% if not original_order %}
+                                <span class="text-muted small ms-2">No selected bins.</span>
+                            {% endif %}
+                        </div>
+                    </div>
+                </div>
+                <div class="col-12 col-lg-6">
+                    <div class="route-comparison-box optimized h-100">
+                        <div class="d-flex justify-content-between align-items-center mb-2">
+                            <strong class="small"><i class="bi bi-sign-turn-right"></i> Optimized GA Order</strong>
+                            <span class="fw-bold text-success">{{ distance }} m <small class="text-muted fw-normal">(SIM)</small></span>
+                        </div>
+                        <div class="route-chain-box mb-0">
+                            <span class="route-chip depot"><i class="bi bi-building"></i>{{ depot_name }}</span>
+                            {% for bin_name in route %}
+                                <i class="bi bi-arrow-right route-arrow"></i>
+                                <span class="route-chip"><span class="text-success">#{{ loop.index }}</span> {{ bin_name }}</span>
+                            {% endfor %}
+                            <i class="bi bi-arrow-right route-arrow"></i>
+                            <span class="route-chip depot"><i class="bi bi-flag-fill"></i>{{ depot_name }}</span>
+                            {% if not route %}
+                                <span class="text-muted small ms-2">No selected bins.</span>
+                            {% endif %}
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    {% if total_bins == 0 %}
+        <!-- Empty State: No Bins Require Collection -->
+        <div class="eco-card">
+            <div class="empty-state">
+                <div class="empty-state-icon">
+                    <i class="bi bi-check2-circle"></i>
+                </div>
+                <h2 class="h4 fw-bold text-dark mb-2">No Collection Required</h2>
+                <p class="text-muted mx-auto mb-4" style="max-width: 520px;">
+                    No waste bins currently reach or are predicted to reach {{ threshold }}% fill (or High simulated priority) on the campus map.
+                    Garbage truck dispatch is not needed right now. Simulated readings refresh every 15 seconds.
+                </p>
+                <a href="{{ url_for('home') }}" class="btn-eco">
+                    <i class="bi bi-speedometer2"></i>
+                    <span>Return to Dashboard</span>
+                </a>
+            </div>
+        </div>
+    {% else %}
+        <!-- Selected Collection Bins (SIMULATED DATA) -->
+        <div class="eco-card mb-4">
+            <div class="eco-card-header">
+                <div>
+                    <h3 class="eco-card-title">
+                        <i class="bi bi-funnel text-success"></i>
+                        Selected Collection Bins (SIMULATED DATA)
+                    </h3>
+                    <p class="eco-card-subtitle">Chosen from current fill, simulated +1h/+6h predictions (&ge; {{ threshold }}%) and High collection priority</p>
+                </div>
+                <span class="badge rounded-pill text-bg-success">{{ selected_bins | length }} Selected</span>
+            </div>
+            <div class="eco-card-body table-responsive">
+                <table class="table table-sm align-middle mb-0">
+                    <thead>
+                        <tr>
+                            <th>Bin</th>
+                            <th>Location</th>
+                            <th>Current Fill</th>
+                            <th>Pred +1h <small class="text-muted fw-normal">(SIM)</small></th>
+                            <th>Pred +6h <small class="text-muted fw-normal">(SIM)</small></th>
+                            <th>Priority <small class="text-muted fw-normal">(SIM)</small></th>
+                            <th>Selection Reason <small class="text-muted fw-normal">(SIM)</small></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for item in selected_bins %}
+                            {% set pkey = item.priority|lower if item.priority else 'low' %}
+                            <tr>
+                                <td><strong>{{ item.bin_name }}</strong></td>
+                                <td>{{ item.location }}</td>
+                                <td>{{ item.fill_level }}%</td>
+                                <td>{{ (item.predicted_fill_1h ~ '%') if item.predicted_fill_1h is not none else '--' }}</td>
+                                <td>{{ (item.predicted_fill_6h ~ '%') if item.predicted_fill_6h is not none else '--' }}</td>
+                                <td><span class="status-badge priority-badge priority-{{ pkey }}">{{ item.priority }}</span></td>
+                                <td class="small text-muted">{{ item.selection_reasons | join('; ') }}</td>
+                            </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- Route Summary Flow Chips -->
+        <div class="route-chain-box">
+            <span class="route-chip depot">
+                <i class="bi bi-building"></i>{{ depot_name }}
+            </span>
+            {% for item in route_details %}
+                <i class="bi bi-arrow-right route-arrow"></i>
+                <span class="route-chip">
+                    <span class="text-success">#{{ item.step }}</span>
+                    {{ item.bin_name }} ({{ item.location }})
+                </span>
+            {% endfor %}
+            <i class="bi bi-arrow-right route-arrow"></i>
+            <span class="route-chip depot">
+                <i class="bi bi-flag-fill"></i>{{ depot_name }}
+            </span>
+        </div>
+
+        <div class="row g-3 g-lg-4">
+            <!-- Detailed Collection Sequence Timeline -->
+            <div class="col-12 col-xl-7">
+                <div class="eco-card h-100">
+                    <div class="eco-card-header">
+                        <div>
+                            <h3 class="eco-card-title">
+                                <i class="bi bi-list-ol text-success"></i>
+                                Recommended Collection Sequence
+                            </h3>
+                            <p class="eco-card-subtitle">Step-by-step path starting and ending at {{ depot_name }}</p>
+                        </div>
+                        <span class="badge rounded-pill text-bg-success">{{ total_bins }} Stops</span>
+                    </div>
+                    <div class="eco-card-body">
+                        <div class="route-timeline">
+                            <!-- Start Depot -->
+                            <div class="timeline-step">
+                                <span class="timeline-marker depot"><i class="bi bi-play-fill"></i></span>
+                                <div class="timeline-card depot">
+                                    <div class="timeline-title">
+                                        <span>Start: {{ depot_name }}</span>
+                                        <span class="badge text-bg-dark">GPS {{ depot[0] }}, {{ depot[1] }}</span>
+                                    </div>
+                                    <div class="timeline-meta">
+                                        <span><i class="bi bi-truck"></i>Dispatch collection vehicle from depot</span>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- Stops -->
+                            {% for item in route_details %}
+                                <div class="timeline-step">
+                                    <span class="timeline-marker">{{ item.step }}</span>
+                                    <div class="timeline-card">
+                                        <div class="timeline-title">
+                                            <span>Visit {{ item.step }}: {{ item.bin_name }} &mdash; {{ item.location }}</span>
+                                            <span class="status-badge critical">{{ item.fill_level }}% Full</span>
+                                        </div>
+                                        <div class="timeline-meta">
+                                            <span><i class="bi bi-wind"></i>Odor: {{ item.odor_level }}</span>
+                                            <span><i class="bi bi-geo-alt"></i>GPS: {{ item.coordinates[0] }}, {{ item.coordinates[1] }}</span>
+                                            <span><i class="bi bi-signpost"></i>Leg: <strong>{{ item.leg_distance }} m</strong> (straight-line)</span>
+                                        </div>
+                                    </div>
+                                </div>
+                            {% endfor %}
+
+                            <!-- Return Depot -->
+                            <div class="timeline-step">
+                                <span class="timeline-marker depot"><i class="bi bi-flag-fill"></i></span>
+                                <div class="timeline-card depot">
+                                    <div class="timeline-title">
+                                        <span>Return Instruction: Return to {{ depot_name }}</span>
+                                        <span class="badge text-bg-dark">GPS {{ depot[0] }}, {{ depot[1] }}</span>
+                                    </div>
+                                    <div class="timeline-meta">
+                                        <span><i class="bi bi-arrow-return-left"></i>Final leg distance: <strong>{{ return_distance }} m</strong> (straight-line)</span>
+                                        <span><i class="bi bi-check2-all"></i>Unload collected waste to complete trip</span>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Campus Coordinate Route Plot -->
+            <div class="col-12 col-xl-5">
+                <div class="eco-card h-100">
+                    <div class="eco-card-header">
+                        <div>
+                            <h3 class="eco-card-title">
+                                <i class="bi bi-map text-success"></i>
+                                Campus Route Plot (Lat/Lng)
+                            </h3>
+                            <p class="eco-card-subtitle">Genetic Algorithm round-trip path using campus lat/lng coordinates (straight-line estimate)</p>
+                        </div>
+                    </div>
+                    <div class="eco-card-body">
+                        <div class="route-map-container">
+                            <svg id="routeMapSvg" class="route-map-svg" viewBox="0 0 420 340" role="img" aria-label="Simulated campus route visualization"></svg>
+                        </div>
+                        <div class="chart-legend-strip">
+                            <span><span class="legend-dot" style="background:#111c18;"></span>Depot {{ depot }}</span>
+                            <span><span class="legend-dot" style="background:#16a34a; border-radius:50%;"></span>Visit Stop (1&ndash;{{ total_bins }})</span>
+                            <span><span class="legend-dot" style="background:#111c18; height:2px; width:16px;"></span>Return Leg (dashed, straight-line)</span>
+                        </div>
+                        <div class="mt-3 p-3 rounded-3 bg-light border d-flex justify-content-between align-items-center">
+                            <span class="small fw-semibold text-muted">Total Estimated Round-Trip Distance</span>
+                            <span class="fw-bold text-success">{{ distance }} m (straight-line)</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Route JSON payload for SVG map -->
+        <script type="application/json" id="route-data">
+            {
+                "depot": [{{ depot[0] }}, {{ depot[1] }}],
+                "stops": [
+                    {% for item in route_details %}
+                    {
+                        "step": {{ item.step }},
+                        "bin_name": {{ item.bin_name | tojson }},
+                        "coordinates": [{{ item.coordinates[0] }}, {{ item.coordinates[1] }}]
+                    }{% if not loop.last %},{% endif %}
+                    {% endfor %}
+                ]
+            }
+        </script>
+    {% endif %}
+{% endblock %}
