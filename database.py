@@ -3,13 +3,23 @@ import io
 import math
 import os
 import random
+import shutil
 import sqlite3
 from datetime import datetime, timedelta
 
-DB_PATH = os.path.join(
+BASE_DB_PATH = os.path.join(
     os.path.dirname(os.path.abspath(__file__)),
     "waste_management.db"
 )
+
+# Vercel has a read-only filesystem except for /tmp
+if os.environ.get("VERCEL"):
+    DB_PATH = "/tmp/waste_management.db"
+    if not os.path.exists(DB_PATH) and os.path.exists(BASE_DB_PATH):
+        shutil.copy2(BASE_DB_PATH, DB_PATH)
+else:
+    DB_PATH = BASE_DB_PATH
+
 
 
 # Presidency University, Rajanukunte, Yelahanka, Bengaluru (campus center).
